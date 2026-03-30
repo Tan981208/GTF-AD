@@ -31,20 +31,6 @@ def load_series(file_path: str, column: str | int, start: int, length: int) -> n
         raise ValueError('Start index exceeds data length')
     end = min(total, start + length)
     window = series[start:end]
-    eps = 1e-6
-    if start == 0 and window.size > 0 and np.ptp(window) < eps:
-        target_len = min(length, total)
-        adaptive_start = None
-        for idx in range(0, total - target_len + 1):
-            candidate = series[idx:idx + target_len]
-            if np.ptp(candidate) >= eps:
-                adaptive_start = idx
-                break
-        if adaptive_start is not None and adaptive_start != start:
-            print(f'[WARN] Flat initial window detected; shifting start to {adaptive_start}')
-            start = adaptive_start
-            end = min(total, start + length)
-            window = series[start:end]
     if end - start < length:
         print(f'[WARN] Only {end - start} samples available; truncated automatically')
     return window
@@ -161,7 +147,9 @@ def dominant_freq(base_spec: np.ndarray, target_spec: np.ndarray) -> int:
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Time-frequency visualization of nominal versus anomalous signals')
+    parser = argparse.ArgumentParser(
+        description='Illustrative time-frequency visualization of nominal versus anomalous signals'
+    )
     parser.add_argument(
         '--file_path',
         default='data/swat/SWaT_dataset.xlsx',
@@ -172,8 +160,8 @@ def main():
         help='Column name or 0-based index (default: P1)')
     parser.add_argument('--start', type=int, default=0)
     parser.add_argument('--length', type=int, default=1000)
-    parser.add_argument('--synthetic', action='store_true', default=True,
-                        help='Use the built-in synthetic waveform instead of reading Excel data')
+    parser.add_argument('--synthetic', action='store_true', default=False,
+                        help='Use a synthetic illustrative waveform instead of reading real data')
     parser.add_argument('--synthetic_length', type=int, default=1000,
                         help='Length of the synthetic waveform (default: 1000)')
     parser.add_argument('--spike_index', type=int, default=550)
@@ -195,30 +183,31 @@ def main():
     else:
         base = load_series(args.file_path, column, args.start, args.length)
     out_dir = Path(args.out_dir)
+    prefix = 'Synthetic ' if args.synthetic else ''
 
     freqs, base_spec = compute_fft(base)
-    plot_time(base, 'Nominal time series', out_dir / 'normal_time.png')
-    plot_freq(freqs, base_spec, 'Nominal spectrum', out_dir / 'normal_freq.png')
+    plot_time(base, f'{prefix}Nominal time series', out_dir / 'normal_time.png')
+    plot_freq(freqs, base_spec, f'{prefix}Nominal spectrum', out_dir / 'normal_freq.png')
 
     spike, spike_pos = inject_spike(base, args.spike_index, args.spike_amplitude)
     spike_freqs, spike_spec = compute_fft(spike)
     spike_idx = dominant_freq(base_spec, spike_spec)
-    plot_time(spike, 'Instantaneous anomaly - time domain', out_dir / 'spike_time.png', anomaly_idx=[spike_pos])
-    plot_freq(spike_freqs, spike_spec, 'Instantaneous anomaly - frequency domain', out_dir / 'spike_freq.png', highlight_idx=spike_idx)
+    plot_time(spike, f'{prefix}Instantaneous anomaly - time domain', out_dir / 'spike_time.png', anomaly_idx=[spike_pos])
+    plot_freq(spike_freqs, spike_spec, f'{prefix}Instantaneous anomaly - frequency domain', out_dir / 'spike_freq.png', highlight_idx=spike_idx)
 
     fast, fast_start_pos = inject_fast_segment(base, args.fast_start, args.fast_freq, args.fast_amplitude)
     fast_freqs, fast_spec = compute_fft(fast)
     fast_idx = dominant_freq(base_spec, fast_spec)
-    plot_time(fast, 'Frequency drift anomaly - time domain', out_dir / 'fast_time.png',
+    plot_time(fast, f'{prefix}Frequency drift anomaly - time domain', out_dir / 'fast_time.png',
               anomaly_range=(fast_start_pos, len(base)))
-    plot_freq(fast_freqs, fast_spec, 'Frequency drift anomaly - frequency domain', out_dir / 'fast_freq.png', highlight_idx=fast_idx)
+    plot_freq(fast_freqs, fast_spec, f'{prefix}Frequency drift anomaly - frequency domain', out_dir / 'fast_freq.png', highlight_idx=fast_idx)
 
     related = derive_related_signal(base)
     unrelated = generate_unrelated_signal(len(base))
     for name, signal in [('sensor_related', related), ('sensor_unrelated', unrelated)]:
         freqs_sig, spec_sig = compute_fft(signal)
-        plot_time(signal, f'{name} time series', out_dir / f'{name}_time.png')
-        plot_freq(freqs_sig, spec_sig, f'{name} spectrum', out_dir / f'{name}_freq.png')
+        plot_time(signal, f'{prefix}{name} time series', out_dir / f'{name}_time.png')
+        plot_freq(freqs_sig, spec_sig, f'{prefix}{name} spectrum', out_dir / f'{name}_freq.png')
 
     print(f'[OK] Figures written to {out_dir.resolve()}')
 

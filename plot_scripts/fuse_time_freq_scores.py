@@ -21,38 +21,23 @@ def load_labels(path: Path) -> np.ndarray:
     return np.asarray(arr).reshape(-1)
 
 
-def make_normal_mask(labels: np.ndarray | None, normal_value: int) -> np.ndarray | None:
-    if labels is None or labels.size == 0:
-        return None
-    mask = labels == normal_value
-    return mask if mask.any() else None
-
-
-def standardize(scores: np.ndarray, mask: np.ndarray | None):
+def standardize(scores: np.ndarray):
     eps = 1e-8
-    subset = scores[mask] if mask is not None else scores
-    mean = float(np.mean(subset))
-    std = float(np.std(subset) + eps)
+    mean = float(np.mean(scores))
+    std = float(np.std(scores) + eps)
     normalized = (scores - mean) / std
     return normalized, mean, std
 
 
-def subset(arr: np.ndarray, mask: np.ndarray | None):
-    return arr[mask] if mask is not None else arr
-
-
 def compute_stats(time_norm: np.ndarray,
-                  freq_norm: np.ndarray,
-                  mask: np.ndarray | None):
+                  freq_norm: np.ndarray):
     eps = 1e-8
-    time_subset = subset(time_norm, mask)
-    freq_subset = subset(freq_norm, mask)
-    sigma_time = float(np.std(time_subset) + eps)
-    sigma_freq = float(np.std(freq_subset) + eps)
-    if time_subset.size < 2 or freq_subset.size < 2:
+    sigma_time = float(np.std(time_norm) + eps)
+    sigma_freq = float(np.std(freq_norm) + eps)
+    if time_norm.size < 2 or freq_norm.size < 2:
         rho = 0.0
     else:
-        rho = float(np.corrcoef(time_subset, freq_subset)[0, 1])
+        rho = float(np.corrcoef(time_norm, freq_norm)[0, 1])
         rho = float(np.clip(rho, -0.999, 0.999))
     return sigma_time, sigma_freq, rho
 
@@ -80,12 +65,8 @@ def mahalanobis_fusion(time_norm: np.ndarray,
 
 
 def quantile_threshold(scores: np.ndarray,
-                       mask: np.ndarray | None,
                        quantile: float) -> float:
-    subset_scores = subset(scores, mask)
-    if subset_scores.size == 0:
-        subset_scores = scores
-    return float(np.quantile(subset_scores, quantile))
+    return float(np.quantile(scores, quantile))
 
 
 def plot_series(values: np.ndarray,
@@ -117,7 +98,9 @@ def plot_series(values: np.ndarray,
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Fuse time/frequency anomaly scores')
+    parser = argparse.ArgumentParser(
+        description='Analysis-only visualization of time/frequency anomaly scores'
+    )
     parser.add_argument('--time_scores', type=str,
                         default='work_dirs/transformer_hvae/transformer_hvae_point_scores.npy',
                         help='Path to Transformer-HVAE point-level scores (npy)')
@@ -125,8 +108,8 @@ def main():
                         default='work_dirs/freq_mace_kl/test_window_scores.npy',
                         help='Path to frequency-domain window scores (npy)')
     parser.add_argument('--label_path', type=str,
-                        default='work_dirs/transformer_hvae/transformer_hvae_point_labels.npy',
-                        help='Optional point-level label npy for identifying normal samples')
+                        default='',
+                        help='Optional point-level label npy for plot overlay only')
     parser.add_argument('--freq_window_to_point', action='store_true', default=True,
                         help='Convert frequency-window scores to point-level before fusion')
     parser.add_argument('--no_freq_window_to_point', dest='freq_window_to_point', action='store_false')
@@ -134,14 +117,12 @@ def main():
                         help='Window length used by the frequency model')
     parser.add_argument('--freq_point_agg', choices=['max', 'mean'], default='mean',
                         help='Aggregation used when projecting window scores to points')
-    parser.add_argument('--normal_label_value', type=int, default=0,
-                        help='Label value that represents normal samples')
     parser.add_argument('--alpha', type=float, default=0.1,
                         help='Penalty strength in the max-based fusion')
     parser.add_argument('--gamma', type=float, default=0.9,
                         help='Mixing weight between max-based and Mahalanobis fusion')
     parser.add_argument('--quantile', type=float, default=0.995,
-                        help='Quantile on normal samples used to set the detection threshold')
+                        help='Quantile on the plotted fused scores used for a reference threshold')
     parser.add_argument('--output_dir', type=str, default='work_dirs/fused_scores',
                         help='Directory for saving normalized and fused scores')
     args = parser.parse_args()
@@ -159,24 +140,22 @@ def main():
     freq_scores = freq_scores[:length]
 
     labels = None
-    mask = None
     if args.label_path:
         label_file = Path(args.label_path)
         if label_file.exists():
             labels = load_labels(label_file)[:length]
-            mask = make_normal_mask(labels, args.normal_label_value)
         else:
-            print(f'[Warn] label file not found: {label_file}, skip mask based normalization')
+            print(f'[Warn] label file not found: {label_file}, skip label overlay')
 
-    time_norm, mean_time, std_time = standardize(time_scores, mask)
-    freq_norm, mean_freq, std_freq = standardize(freq_scores, mask)
+    time_norm, mean_time, std_time = standardize(time_scores)
+    freq_norm, mean_freq, std_freq = standardize(freq_scores)
 
-    sigma_time, sigma_freq, rho = compute_stats(time_norm, freq_norm, mask)
+    sigma_time, sigma_freq, rho = compute_stats(time_norm, freq_norm)
     comp_scores = composite_fusion(time_norm, freq_norm, args.alpha)
     maha_scores = mahalanobis_fusion(time_norm, freq_norm, sigma_time, sigma_freq, rho)
     fused_scores = args.gamma * comp_scores + (1 - args.gamma) * maha_scores
 
-    threshold = quantile_threshold(fused_scores, mask, args.quantile)
+    threshold = quantile_threshold(fused_scores, args.quantile)
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -197,6 +176,7 @@ def main():
         'time_scores_path': args.time_scores,
         'freq_scores_path': args.freq_scores,
         'label_path': args.label_path,
+        'analysis_only': True,
         'alpha': args.alpha,
         'gamma': args.gamma,
         'quantile': args.quantile,
@@ -212,6 +192,7 @@ def main():
         'freq_window_to_point': args.freq_window_to_point,
         'freq_window_length': args.freq_window_length,
         'freq_point_agg': args.freq_point_agg,
+        'label_usage': 'overlay_only',
     }
     with open(output_dir / 'fusion_meta.json', 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
