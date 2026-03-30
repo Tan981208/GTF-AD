@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.idea/
+work_dirs/
+legacy_outputs/
+*.log
+*.tmp
+*.bak
